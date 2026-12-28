@@ -14,43 +14,36 @@
 
 """
 
-from .Config import _port
-from .Config import _proxy
-import urllib.request
+import os
 import zipfile
-import urllib
-from urllib import request, parse
 
-import sys
-import os.path
-import shutil
-
-import subprocess
-
-
-# TimeOut para la descarga de 5 segundos
-import socket
-
-from qgis.PyQt.QtCore import QSettings, QTranslator, QCoreApplication
+from qgis.PyQt.QtCore import QCoreApplication, QSettings, QTranslator, QUrl
 from qgis.PyQt.QtGui import QIcon
-from qgis.PyQt.QtWidgets import QAction
+from qgis.PyQt.QtNetwork import QNetworkRequest
+from qgis.PyQt.QtWidgets import QAction, QFileDialog
+from qgis.core import (
+    Qgis,
+    QgsBlockingNetworkRequest,
+    QgsLayerTreeLayer,
+    QgsProject,
+    QgsVectorLayer,
+)
 
-from PyQt5.QtWidgets import QFileDialog
-
-# Initialize Qt resources from file resources.py
-from .resources import *
-
-# Import the code for the dialog
+from .listamuni import LISTMUNI
 from .navarra_cadastre_dialog import NavarraCadastreDialog
 
+DOWNLOAD_URL = 'https://catastro.navarra.es/descargas/municipios/{}/08/{}.zip'
 
-from .listamuni import *
-from qgis.core import Qgis, QgsProject, QgsVectorLayer, QgsLayerTreeLayer
 
-from qgis.gui import QgsMessageBar
-
-listMunicipios = LISTMUNI
-cod_muni_navarra = ''
+def safe_extract(zip_path, folder):
+    """Extract a zip file, rejecting entries that point outside the folder."""
+    root = os.path.realpath(folder)
+    with zipfile.ZipFile(zip_path) as archive:
+        for name in archive.namelist():
+            target = os.path.realpath(os.path.join(root, name))
+            if os.path.commonpath([root, target]) != root:
+                raise ValueError('Unsafe path in zip file: {}'.format(name))
+        archive.extractall(root)
 
 
 class NavarraCadastre:
@@ -71,7 +64,7 @@ class NavarraCadastre:
         self.plugin_dir = os.path.dirname(__file__)
 
         # initialize locale
-        locale = QSettings().value('locale/userLocale')[0:2]
+        locale = (QSettings().value('locale/userLocale') or 'en')[0:2]
         locale_path = os.path.join(
             self.plugin_dir,
             'i18n',
@@ -155,10 +148,6 @@ class NavarraCadastre:
             added to self.actions list.
         :rtype: QAction
         """
-        # Create the dialog (after translation) and keep reference
-        self.dlg = NavarraCadastreDialog()
-        # self.dlg.setWindowFlags(Qt.WindowSystemMenuHint | Qt.WindowTitleHint)
-
         icon = QIcon(icon_path)
         action = QAction(icon, text, parent)
         action.triggered.connect(callback)
@@ -186,7 +175,7 @@ class NavarraCadastre:
     def initGui(self):
         """Create the menu entries and toolbar icons inside the QGIS GUI."""
 
-        icon_path = ':/plugins/navarra_cadastre/icon.png'
+        icon_path = os.path.join(self.plugin_dir, 'icon.png')
         self.add_action(
             icon_path,
             text=self.tr(u'Navarra Cadastre'),
@@ -218,22 +207,24 @@ class NavarraCadastre:
     def not_data(self):
         """Message for fields without information"""
         self.msgBar.pushMessage(
-            'Completar datos de municipio o indicar la ruta de descarga', level=Qgis.Critical, duration=3)
+            'Completar datos de municipio o indicar la ruta de descarga', level=Qgis.MessageLevel.Critical, duration=3)
 
-    def reporthook(self, blocknum, blocksize, totalsize):
+    def report_progress(self, received, total):
         """Progress Download"""
-        readsofar = blocknum * blocksize
-        if totalsize > 0:
-            percent = readsofar * 1e2 / totalsize
-            self.dlg.progressBar.setValue(int(percent))
+        if total > 0:
+            self.dlg.progressBar.setValue(int(received * 100 / total))
 
-    def EncodeUrl(self, url):
-        """Encode URL Download"""
-        url = parse.urlsplit(url)
-        url = list(url)
-        url[2] = parse.quote(url[2])
-        encoded_link = parse.urlunsplit(url)
-        return encoded_link
+    def fetch(self, url):
+        """Download a file with the QGIS network stack.
+
+        It uses the proxy and the timeout configured in QGIS.
+        """
+        http = QgsBlockingNetworkRequest()
+        http.downloadProgress.connect(self.report_progress)
+        error = http.get(QNetworkRequest(QUrl(url)), True)
+        if error != QgsBlockingNetworkRequest.ErrorCode.NoError:
+            raise RuntimeError(http.errorMessage() or 'Network error')
+        return bytes(http.reply().content())
 
     def getZipFile(self, municipality_value, datatype):
         """Get cadastre zip file from url
@@ -247,41 +238,15 @@ class NavarraCadastre:
 
         municod = municipality_value[0:3]
         folder = municipality_value.replace('/', '_')
-        datatype_code = ''
-        zip_data_type = ''
+        datatype_code = 'alfanumerico' if datatype == '2' else 'grafico'
+        wd = os.path.join(self.dlg.lineEdit_path.text(), folder)
 
-        zippath = self.dlg.lineEdit_path.text()
+        # Download first: a network error must not touch existing files
+        content = self.fetch(DOWNLOAD_URL.format(municod, datatype_code))
 
-        wd = os.path.join(zippath, folder)
-
-        if (datatype == '1'):
-            datatype_code = 'grafico'
-            zip_data_type = 'grafico'
-        elif (datatype == '2'):
-            datatype_code = 'alfanumerico'
-            zip_data_type = 'alfanumerico'
-        else:
-            datatype_code = 'grafico'
-            zip_data_type = 'grafico'
-
-        url = u'https://catastro.navarra.es/descargas/municipios/%s/08/%s.zip' % (
-            municod, datatype_code)
-        try:
-            os.makedirs(wd)
-        except OSError:
-            pass
-
-        zipCartography = os.path.join(
-            wd, "%s_%s.zip" % (folder, zip_data_type))
-
-        e_url = self.EncodeUrl(url)
-
-        try:
-            urllib.request.urlretrieve(
-                e_url, zipCartography, self.reporthook)
-        except:
-            shutil.rmtree(wd)
-            raise
+        os.makedirs(wd, exist_ok=True)
+        with open(os.path.join(wd, '%s_%s.zip' % (folder, datatype_code)), 'wb') as f:
+            f.write(content)
 
     def unzip_file(self, muniname, zip_data_type):
         """Unzip file
@@ -299,10 +264,9 @@ class NavarraCadastre:
         if os.path.isdir(wd):
             for zipfilecatastro in os.listdir(wd):
                 if zipfilecatastro.endswith('.zip'):
-                    with zipfile.ZipFile(os.path.join(wd, zipfilecatastro), "r") as z:
-                        z.extractall(wd)
+                    safe_extract(os.path.join(wd, zipfilecatastro), wd)
             self.msgBar.pushMessage(
-                "%s files unzipped successfully in %s" % (zip_data_type, wd), level=Qgis.Info, duration=3)
+                "%s files unzipped successfully in %s" % (zip_data_type, wd), level=Qgis.MessageLevel.Info, duration=3)
 
     def addLayerGroup(self, muniname):
         """ Add all shapefiles in the dowload folder into a group """
@@ -330,7 +294,6 @@ class NavarraCadastre:
         else:
             try:
 
-                # QApplication.setOverrideCursor(QCursor(Qt.WaitCursor))
                 cod_muni_navarra = self.dlg.comboBox_municipality.currentText()
                 muniname = cod_muni_navarra.replace('/', '_')
 
@@ -350,28 +313,28 @@ class NavarraCadastre:
 
             except Exception as e:
                 self.msgBar.pushMessage(
-                    "Failed! " + str(e), level=Qgis.Warning, duration=3)
+                    "Failed! " + str(e), level=Qgis.MessageLevel.Warning, duration=3)
             return
 
     def run(self):
         """Run method that performs all the real work"""
 
         self.dlg.lineEdit_path.clear()
-        self.dlg.checkBox_cartography.setChecked(0)
-        self.dlg.checkBox_data.setChecked(0)
+        self.dlg.checkBox_cartography.setChecked(False)
+        self.dlg.checkBox_data.setChecked(False)
 
         self.dlg.progressBar.setValue(0)
-        self.dlg.setWindowIcon(QIcon(':/plugins/navarra_cadastre/icon.png'))
+        self.dlg.setWindowIcon(QIcon(os.path.join(self.plugin_dir, 'icon.png')))
 
         self.dlg.comboBox_municipality.clear()
-        self.dlg.comboBox_municipality.addItems(listMunicipios)
+        self.dlg.comboBox_municipality.addItems(LISTMUNI)
 
         self.dlg.tabWidget.setCurrentIndex(0)
 
         # show the dialog
         self.dlg.show()
         # Run the dialog event loop
-        result = self.dlg.exec_()
+        result = self.dlg.exec()
         # See if OK was pressed
         if result:
             # Do something useful here - delete the line containing pass and

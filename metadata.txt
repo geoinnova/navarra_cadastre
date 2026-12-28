@@ -4,9 +4,10 @@
 
 [general]
 name=Navarra Cadastre
-qgisMinimumVersion=3.0
+qgisMinimumVersion=3.22
+qgisMaximumVersion=4.99
 description=Plugin para la descarga y visualización directa en QGIS de los datos catastrales de la Comunidad Foral de Navarra (España)
-version=1.0
+version=1.1
 author=Asociación Geoinnova
 email=info@geoinnova.org
 
@@ -22,6 +23,7 @@ repository=https://github.com/geoinnova/navarra_cadastre
 hasProcessingProvider=no
 # Uncomment the following line and add your changelog:
 changelog=
+    28.12.2026 V1.1: QGIS 4 / Qt6 support (QGIS 3.22 to 4.x). Downloads use the QGIS proxy and timeout settings. Safe extraction of the downloaded zip files. A failed download no longer deletes the folder of the municipality. Unused development files removed.
     31.08.2020 V1.0: Primera versión
 
 # Tags are comma separated with spaces allowed
@@ -32,6 +34,7 @@ category=Plugins
 icon=icon.png
 # experimental flag
 experimental=False
+supportsQt6=True
 
 # deprecated flag (applies to the whole plugin, not just a single version)
 deprecated=False
